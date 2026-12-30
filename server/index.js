@@ -54,6 +54,30 @@ const authLimiter = rateLimit({
   message: { message: "Too many authentication attempts. Please try again later." },
 });
 
+/* DATABASE CONNECTION HELPER */
+let connectPromise = null;
+async function connectDB() {
+  if (mongoose.connection.readyState === 1) return;
+  if (!mongoUri) {
+    throw new Error("MONGO_URI or MONGO_URL environment variable is not set.");
+  }
+  if (!connectPromise) {
+    connectPromise = mongoose
+      .connect(mongoUri, {
+        dbName,
+        serverSelectionTimeoutMS: 10000,
+      })
+      .then(() => {
+        console.log(`[db] Connected to MongoDB database: ${dbName}`);
+      })
+      .catch((err) => {
+        connectPromise = null;
+        throw err;
+      });
+  }
+  return connectPromise;
+}
+
 /* STATIC UPLOADS */
 app.use(
   "/uploads",
@@ -61,6 +85,19 @@ app.use(
     maxAge: isProduction ? "7d" : 0,
   })
 );
+
+/* ENSURE DB CONNECTION ON SERVERLESS INVOCATIONS (BEFORE ROUTES) */
+if (require.main !== module) {
+  app.use(async (req, _res, next) => {
+    if (req.path === "/health") return next();
+    try {
+      await connectDB();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+}
 
 /* HEALTH CHECK */
 app.get("/health", (_req, res) => {
@@ -89,25 +126,6 @@ app.use((_req, res) => {
 /* ERROR HANDLER */
 app.use(errorHandler);
 
-/* DATABASE CONNECTION & STARTUP */
-let isConnecting = false;
-async function connectDB() {
-  if (mongoose.connection.readyState === 1 || isConnecting) return;
-  if (!mongoUri) {
-    throw new Error("MONGO_URI or MONGO_URL environment variable is not set.");
-  }
-  isConnecting = true;
-  try {
-    await mongoose.connect(mongoUri, {
-      dbName,
-      serverSelectionTimeoutMS: 10000,
-    });
-    console.log(`[db] Connected to MongoDB database: ${dbName}`);
-  } finally {
-    isConnecting = false;
-  }
-}
-
 if (require.main === module) {
   connectDB()
     .then(() => {
@@ -119,16 +137,6 @@ if (require.main === module) {
       console.error("[server] Startup failed:", err.message);
       process.exit(1);
     });
-} else {
-  // For serverless adapters (e.g., Vercel)
-  app.use(async (_req, _res, next) => {
-    try {
-      await connectDB();
-      next();
-    } catch (err) {
-      next(err);
-    }
-  });
 }
 
 module.exports = app;
